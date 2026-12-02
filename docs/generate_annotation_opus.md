@@ -31,14 +31,14 @@ ant auth status   # Credentials 목록에 (active) 항목이 있는지 확인
 ## 실행 예시
 
 ```bash
-# 1) 시험 실행: split당 몇 장, 실시간 호출
-uv run python -m scripts.generate-annotation-opus --dataset cholec80 --splits val --limit 20
+# 1) 시험 실행: split당 몇 장, 실시간 호출 (정가)
+uv run python -m scripts.generate-annotation-opus --dataset cholec80 --splits val --limit 20 --mode sync
 
-# 2) 전체 실행: Batch API(반값). 제출 후 종료하며, 같은 명령을 다시 실행하면 끝난 batch의 결과를 받아 저장한다
-uv run python -m scripts.generate-annotation-opus --dataset cholec80 --mode batch
+# 2) 전체 실행: Batch API(기본, 반값). 모든 batch가 끝나 결과를 저장할 때까지 기다린다
+uv run python -m scripts.generate-annotation-opus --dataset cholec80
 
-# 결과가 나올 때까지 기다리며 받으려면
-uv run python -m scripts.generate-annotation-opus --dataset cholec80 --splits test --mode batch --wait
+# 제출만 하고 바로 종료하려면. 같은 명령을 다시 실행하면 끝난 batch의 결과를 받아 저장한다
+uv run python -m scripts.generate-annotation-opus --dataset cholec80 --splits test --no-wait
 ```
 
 실행이 끝나면 저장/실패 수, 토큰 사용량(입력, thinking을 포함한 출력), 추정 비용과 프레임당 비용을 출력한다. batch 모드의 사용량과 비용은 그 실행에서 결과를 받은 프레임만 집계한다.
@@ -50,12 +50,12 @@ uv run python -m scripts.generate-annotation-opus --dataset cholec80 --splits te
 - `--effort`: `low`(기본), `medium`, `high`, `xhigh`, `max`. Opus 5.5는 thinking을 끌 수 없고, thinking 토큰은 출력 토큰으로 과금되므로 비용을 좌우하는 주요 값이다.
 - `--max-tokens`: 프레임당 출력 한도(thinking 포함). 기본값 `16000`. 한도에 걸린 프레임은 실패로 처리된다.
 - `--max-edge`: 긴 변이 이보다 큰 이미지는 먼저 축소해 보낸다. 기본값 `1568`. 736×480 프레임은 그대로 보낸다.
-- `--mode`: `sync`(기본, 프레임마다 즉시 호출, 정가) 또는 `batch`(Message Batches API, 반값, 비동기).
+- `--mode`: `batch`(기본, Message Batches API, 반값, 비동기) 또는 `sync`(프레임마다 즉시 호출, 정가).
 - `--workers`: sync 모드 동시 요청 수. 기본값 `4`.
-- `--batch-requests`: batch 하나에 넣을 최대 요청 수. 기본값 `2000`. 요청마다 이미지가 들어가므로 실제로는 batch당 200MB 한도에서 먼저 잘린다(PNG 프레임 기준 약 450장).
-- `--wait`: batch 모드에서 모든 batch가 끝나 결과를 저장할 때까지 기다린다.
+- `--batch-requests`: batch 하나에 넣을 최대 요청 수. 기본값 `100`. 이와 별도로 batch 하나의 요청 본문은 200MB를 넘지 않게 나눈다. cholec80 PNG 프레임(평균 약 0.35MB)이면 100장이 약 47MB라 요청 수 한도에 먼저 걸린다.
+- `--wait` / `--no-wait`: batch 모드에서 모든 batch가 끝나 결과를 저장할 때까지 기다릴지 정한다. 기본값은 기다리는 것(`--wait`)이며, `--no-wait`를 주면 제출 직후 종료한다.
 - `--splits`, `--limit`, `--overwrite`: qwen 스크립트와 같다.
-- `--limit 0`: 새 요청을 보내지 않는다. batch 모드에서는 이미 제출한 batch 중 끝난 것의 결과만 받아 저장하고, `--wait`를 함께 주면 남은 batch가 모두 끝날 때까지 기다리며 받는다.
+- `--limit 0`: 새 요청을 보내지 않는다. batch 모드에서는 남은 batch가 모두 끝날 때까지 기다리며 결과를 받아 저장한다. `--no-wait`를 함께 주면 이미 끝난 batch의 결과만 받고 종료한다.
 
 ## 처리 방식
 

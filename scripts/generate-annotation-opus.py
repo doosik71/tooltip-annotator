@@ -13,14 +13,15 @@ then carries the second end under an optional ``"tip2"`` next to the required
 
 Two ways to call the API:
 
-- ``--mode sync`` (default): one request per frame, a few in parallel. Good
-  for trials; full price.
-- ``--mode batch``: Message Batches API at half price. Requests are submitted
+- ``--mode sync``: one request per frame, a few in parallel. Good for
+  trials; full price.
+- ``--mode batch`` (default): Message Batches API at half price. Requests are submitted
   in chunks and their ids are kept in
   ``data/dataset/<dataset>/annotation-opus-batches.json``. Results usually
-  arrive within an hour (at most 24 hours); run the script again, or pass
-  ``--wait``, to collect them. Frames already in a submitted batch are not
-  submitted twice.
+  arrive within an hour (at most 24 hours). By default the script waits and
+  collects them; with ``--no-wait`` it exits after submitting, and running it
+  again collects them. Frames already in a submitted batch are not submitted
+  twice.
 
 Credentials are resolved by the Anthropic SDK: the ``ANTHROPIC_API_KEY`` (or
 ``ANTHROPIC_AUTH_TOKEN``) environment variable, or else the profile stored by
@@ -226,9 +227,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        default="sync",
+        default="batch",
         choices=("sync", "batch"),
-        help="sync: one request per frame (full price). batch: Message Batches API (half price, asynchronous).",
+        help="sync: one request per frame (full price). batch: Message Batches API (half price, asynchronous). Default: batch.",
     )
     parser.add_argument(
         "--workers",
@@ -239,13 +240,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--batch-requests",
         type=int,
-        default=2000,
-        help="Maximum requests per submitted batch in batch mode. Default: 2000.",
+        default=100,
+        help="Maximum requests per submitted batch in batch mode. Default: 100.",
     )
     parser.add_argument(
         "--wait",
-        action="store_true",
-        help="In batch mode, keep polling until every submitted batch has ended and its results are written.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="In batch mode, keep polling until every submitted batch has ended and its results are written. "
+        "--no-wait exits right after submitting. Default: wait.",
     )
     parser.add_argument(
         "--splits",
@@ -590,6 +593,7 @@ def collect_batches(args: argparse.Namespace, client, run: Run, state: dict, sta
             continue
 
         items = batch["items"]
+        tqdm.write(f"Downloading results of batch {batch['id']} ({len(items)} requests) ...")
         for result in client.messages.batches.results(batch["id"]):
             key = items.get(result.custom_id)
             if key is None:
@@ -608,7 +612,7 @@ def collect_batches(args: argparse.Namespace, client, run: Run, state: dict, sta
                 run.handle(split_name, image_path, size, error=f"batch request {outcome.type}")
         batch["collected"] = True
         save_state(state_path, state)
-        print(f"Collected batch {batch['id']} ({len(items)} requests).")
+        tqdm.write(f"Collected batch {batch['id']} ({len(items)} requests).")
     return running
 
 
@@ -624,6 +628,12 @@ def submit_batches(args: argparse.Namespace, client, run: Run, state: dict, stat
         nonlocal submitted
         if not requests:
             return
+        # Show the true encoded count before the upload blocks; tqdm otherwise
+        # redraws only every 0.1 s and would leave a stale number on screen.
+        progress.refresh()
+        # tqdm.write keeps these lines above the encode progress bar.
+        tqdm.write(f"Uploading batch ({len(requests)} requests, {size_bytes / 1e6:.0f} MB) ...")
+        started = time.monotonic()
         batch = client.messages.batches.create(requests=requests)
         state["batches"].append(
             {
@@ -638,14 +648,15 @@ def submit_batches(args: argparse.Namespace, client, run: Run, state: dict, stat
         )
         save_state(state_path, state)
         submitted += len(requests)
-        print(f"Submitted batch {batch.id} ({len(requests)} requests).")
+        tqdm.write(f"Submitted batch {batch.id} ({len(requests)} requests) in {time.monotonic() - started:.0f}s.")
         # Submitting a large split takes hours; write finished results meanwhile.
         collect_batches(args, client, run, state, state_path)
 
     requests: list = []
     items: dict[str, str] = {}
     size_bytes = 0
-    for split_name, image_path in tqdm(pending, desc="encode", unit="image", ascii=True, ncols=100):
+    progress = tqdm(total=len(pending), desc="encode", unit="image", ascii=True, ncols=100)
+    for split_name, image_path in pending:
         params, _ = build_params(args, image_path)
         request_bytes = len(json.dumps(params))
         if requests and (len(requests) >= args.batch_requests or size_bytes + request_bytes > BATCH_MAX_BYTES):
@@ -655,7 +666,9 @@ def submit_batches(args: argparse.Namespace, client, run: Run, state: dict, stat
         requests.append({"custom_id": custom_id, "params": params})
         items[custom_id] = f"{split_name}/{image_path.name}"
         size_bytes += request_bytes
+        progress.update()
     flush(requests, items)
+    progress.close()
     return submitted
 
 
@@ -674,7 +687,7 @@ def run_batch(args: argparse.Namespace, client, run: Run) -> None:
         print(f"{running} batch(es) still running; checking again in {BATCH_POLL_SECONDS}s ...")
         time.sleep(BATCH_POLL_SECONDS)
     if not args.wait:
-        print("Run the same command again later (or add --wait) to collect the results.")
+        print("Run the same command again later to collect the results.")
 
 
 def main() -> int:

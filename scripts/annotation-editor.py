@@ -149,8 +149,8 @@ LOW_SCORE_TAG = "low-score"
 LOW_SCORE_FOREGROUND = "#d32f2f"
 
 # A thin strip beside the list scrollbar shows the Source (in
-# SOURCE_MARKER_COLORS) of sampled frames and where the current frame sits in
-# the whole list, like the overview ruler in VS Code.
+# SOURCE_MARKER_COLORS) of sampled rows and where the current frame sits in
+# the list as filtered by Every/Hide, like the overview ruler in VS Code.
 LIST_MARKER_WIDTH = 8
 LIST_MARKER_BACKGROUND = "#e6e6e6"
 # The visible-range box is shaded with this colour at this opacity.
@@ -1318,6 +1318,8 @@ class AnnotationEditor:
         elif self.current_index is not None:
             self._select_list_row(self.current_index)
         self._update_images_label()
+        # The strip follows the filtered list, so its samples change too.
+        self._scan_marker_samples()
         self._render_list_markers()
         self._schedule_source_update()
 
@@ -1608,19 +1610,25 @@ class AnnotationEditor:
     def _render_list_markers(self) -> None:
         """Redraw the strip beside the list scrollbar.
 
-        Each pixel row takes the Source colour of the frame sampled for it
-        (see _marker_samples()), so the cost follows the strip height rather
-        than the split size. Rows whose sample has no known Source stay blank.
+        Each pixel row takes the Source colour of the listed row sampled for
+        it (see _marker_samples()), so the cost follows the strip height
+        rather than the list size. Rows whose sample has no known Source stay
+        blank.
         """
         self.list_marker.delete("all")
-        total = len(self.image_paths)
+        listed = self.listed_indices
+        total = len(listed)
         if total == 0:
             return
         width = max(self.list_marker.winfo_width(), 1)
         height = max(self.list_marker.winfo_height(), 1)
 
-        def row_of(index: int) -> int:
-            return min(int(index * height / total), height - 2)
+        def row_of(index: int) -> int | None:
+            """Strip y of a listed frame, None when the filter hides it."""
+            row = bisect.bisect_left(listed, index)
+            if row == total or listed[row] != index:
+                return None
+            return min(int(row * height / total), height - 2)
 
         # 1. Sampled frames by Source colour, runs of one colour merged into
         # one band.
@@ -1663,8 +1671,8 @@ class AnnotationEditor:
                 )
 
         # 3. The current frame, on top of everything.
-        if self.current_index is not None:
-            y = row_of(self.current_index)
+        y = row_of(self.current_index) if self.current_index is not None else None
+        if y is not None:
             self.list_marker.create_rectangle(
                 0, y - 1, width, y + 1, fill=LIST_MARKER_CURRENT_COLOR, width=0
             )
@@ -1672,16 +1680,21 @@ class AnnotationEditor:
     def _marker_samples(self) -> list[tuple[int, int, int]]:
         """(top, bottom, list index) of the frame shown on each strip band.
 
-        A split longer than the strip gets one evenly spaced frame per pixel
-        row; a shorter one shows every frame on its proportional band.
+        The strip covers the rows of the list as filtered by Every/Hide. A
+        list longer than the strip gets one evenly spaced row per pixel row;
+        a shorter one shows every row on its proportional band.
         """
-        total = len(self.image_paths)
+        listed = self.listed_indices
+        total = len(listed)
         height = max(self.list_marker.winfo_height(), 1)
         if total == 0:
             return []
         if total > height:
-            return [(y, y + 1, y * total // height) for y in range(height)]
-        return [(index * height // total, (index + 1) * height // total, index) for index in range(total)]
+            return [(y, y + 1, listed[y * total // height]) for y in range(height)]
+        return [
+            (row * height // total, (row + 1) * height // total, index)
+            for row, index in enumerate(listed)
+        ]
 
     def _shade_visible_range(self, color: str) -> str:
         """Return `color` as seen through the translucent visible-range box."""
